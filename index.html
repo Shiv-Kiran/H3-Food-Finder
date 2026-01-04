@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Food Finder: Brute vs H3</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { font-family: Arial, sans-serif; margin: 0; padding: 20px; }
+        .container { display: flex; gap: 20px; }
+        .left-panel { flex: 1; }
+        .right-panel { flex: 1; max-width: 400px; }
+        #map { height: 500px; width: 100%; border-radius: 8px; }
+        .controls { margin-bottom: 20px; }
+        .slider-container { margin: 10px 0; }
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 20px 0; }
+        .stat-card { padding: 15px; border: 1px solid #ddd; border-radius: 8px; text-align: center; }
+        .brute { border-left: 5px solid #ff4444; background: #ffeaea; }
+        .hex { border-left: 5px solid #00C851; background: #eaffea; }
+        .results-section { margin: 20px 0; }
+        .restaurant-list { max-height: 200px; overflow-y: auto; border: 1px solid #ddd; border-radius: 4px; }
+        .restaurant-item { padding: 8px; border-bottom: 1px solid #eee; }
+        .restaurant-name { font-weight: bold; }
+        .restaurant-distance { color: #666; font-size: 0.9em; }
+        .efficiency { margin: 20px 0; padding: 15px; background: #f0f8ff; border-radius: 8px; }
+    </style>
+</head>
+<body>
+    <h1>🍕 Bangalore Food Finder: Brute Force vs H3 Spatial Search</h1>
+    
+    <div class="container">
+        <div class="left-panel">
+            <div id="map"></div>
+            
+            <div class="controls">
+                <label for="radius-slider">Search Radius: <span id="radius-value">2.0</span> km</label>
+                <input type="range" id="radius-slider" min="0.5" max="5.0" step="0.5" value="2.0">
+            </div>
+        </div>
+        
+        <div class="right-panel">
+            <div class="stats-grid">
+                <div class="stat-card brute">
+                    <h3>Brute Force</h3>
+                    <p>Time: <span id="brute-time">-</span> ms</p>
+                    <p>Scanned: <span id="brute-scanned">-</span></p>
+                    <p>Found: <span id="brute-count">-</span></p>
+                </div>
+                <div class="stat-card hex">
+                    <h3>H3 Spatial</h3>
+                    <p>Time: <span id="hex-time">-</span> ms</p>
+                    <p>Scanned: <span id="hex-scanned">-</span></p>
+                    <p>Found: <span id="hex-count">-</span></p>
+                </div>
+            </div>
+            
+            <div class="efficiency">
+                <h3>🚀 Efficiency Comparison</h3>
+                <p><strong>Scan Reduction:</strong> <span id="scan-reduction">-</span>x fewer locations</p>
+                <p><strong>Time Saved:</strong> <span id="time-saved">-</span>% faster</p>
+                <p><strong>Hexes Searched:</strong> <span id="hexes-count">-</span></p>
+            </div>
+            
+            <div class="results-section">
+                <h3>🏆 Top 5 Closest - Brute Force</h3>
+                <div id="brute-top5" class="restaurant-list"></div>
+            </div>
+            
+            <div class="results-section">
+                <h3>🎯 Top 5 Closest - H3 Spatial</h3>
+                <div id="hex-top5" class="restaurant-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/h3-js"></script>
+    <script>
+        const map = L.map('map').setView([12.9716, 77.5946], 12);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+        let marker, circle, hexLayers = [], resultMarkers = [];
+        let currentRadius = 2.0;
+
+        // Radius slider
+        const radiusSlider = document.getElementById('radius-slider');
+        const radiusValue = document.getElementById('radius-value');
+        
+        radiusSlider.addEventListener('input', (e) => {
+            currentRadius = parseFloat(e.target.value);
+            radiusValue.textContent = currentRadius.toFixed(1);
+        });
+
+        async function performSearch(lat, lng, radius) {
+            // Clear old UI
+            if (marker) map.removeLayer(marker);
+            if (circle) map.removeLayer(circle);
+            hexLayers.forEach(l => map.removeLayer(l));
+            resultMarkers.forEach(m => map.removeLayer(m));
+            resultMarkers = [];
+
+            marker = L.marker([lat, lng]).addTo(map);
+            circle = L.circle([lat, lng], {radius: radius * 1000, color: 'gray', fillOpacity: 0.1}).addTo(map);
+
+            // Fetch both results
+            const [bRes, hRes] = await Promise.all([
+                fetch(`http://localhost:8000/search/brute?lat=${lat}&lng=${lng}&radius=${radius}`).then(r => r.json()),
+                fetch(`http://localhost:8000/search/hex?lat=${lat}&lng=${lng}&radius=${radius}`).then(r => r.json())
+            ]);
+
+            // Update stats
+            document.getElementById('brute-time').innerText = bRes.time_ms.toFixed(2);
+            document.getElementById('brute-scanned').innerText = bRes.scanned.toLocaleString();
+            document.getElementById('brute-count').innerText = bRes.results.length;
+
+            document.getElementById('hex-time').innerText = hRes.time_ms.toFixed(2);
+            document.getElementById('hex-scanned').innerText = hRes.scanned.toLocaleString();
+            document.getElementById('hex-count').innerText = hRes.results.length;
+
+            // Efficiency metrics
+            const scanReduction = bRes.scanned > 0 ? (bRes.scanned / hRes.scanned).toFixed(1) : 'N/A';
+            const timeSaved = bRes.time_ms > 0 ? ((1 - hRes.time_ms / bRes.time_ms) * 100).toFixed(1) : 'N/A';
+            document.getElementById('scan-reduction').innerText = scanReduction;
+            document.getElementById('time-saved').innerText = timeSaved;
+            document.getElementById('hexes-count').innerText = hRes.hexes_searched.length;
+
+            // Top 5 brute force
+            const bruteTop5 = bRes.results.slice(0, 5);
+            const bruteDiv = document.getElementById('brute-top5');
+            bruteDiv.innerHTML = '';
+            bruteTop5.forEach((r, i) => {
+                const div = document.createElement('div');
+                div.className = 'restaurant-item';
+                div.innerHTML = `
+                    <div class="restaurant-name">${i+1}. ${r.name}</div>
+                    <div class="restaurant-distance">${r.distance.toFixed(2)} km • ${r.type}</div>
+                `;
+                bruteDiv.appendChild(div);
+            });
+
+            // Top 5 H3 and all markers
+            const hexTop5 = hRes.results.slice(0, 5);
+            const hexDiv = document.getElementById('hex-top5');
+            hexDiv.innerHTML = '';
+            hexTop5.forEach((r, i) => {
+                const div = document.createElement('div');
+                div.className = 'restaurant-item';
+                div.innerHTML = `
+                    <div class="restaurant-name">${i+1}. ${r.name}</div>
+                    <div class="restaurant-distance">${r.distance.toFixed(2)} km • ${r.type}</div>
+                `;
+                hexDiv.appendChild(div);
+            });
+
+            // Add markers for ALL H3 results (green)
+            hRes.results.forEach(r => {
+                const m = L.marker([r.lat, r.lng], {icon: L.icon({iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-green.png', iconSize: [25, 41]})}).addTo(map);
+                resultMarkers.push(m);
+            });
+
+            // Add yellow markers for top 5 (on top)
+            hexTop5.forEach(r => {
+                const m = L.marker([r.lat, r.lng], {icon: L.icon({iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-yellow.png', iconSize: [25, 41]})}).addTo(map);
+                resultMarkers.push(m);
+            });
+
+            // Draw hexagons
+            hRes.hexes_searched.forEach(hId => {
+                const boundary = h3.h3ToGeoBoundary(hId);
+                const layer = L.polygon(boundary, {color: '#00C851', weight: 1, fillOpacity: 0.1}).addTo(map);
+                hexLayers.push(layer);
+            });
+        }
+
+        map.on('click', async (e) => {
+            const { lat, lng } = e.latlng;
+            await performSearch(lat, lng, currentRadius);
+        });
+    </script>
+</body>
+</html>
